@@ -504,6 +504,26 @@ function api_markNone(hrRaw, unit) {
   return { ok: true, entry: mineEntry_(hr, unit), msg: '已標記本月無業務，不會列入催繳。' };
 }
 
+/** 管理者在「全體業務報告」代同仁標記／取消「本月無業務」
+ *  （只改狀態，同仁已暫存的內容與附件都保留，取消標記後可繼續編輯） */
+function api_adminMarkNone(hrRaw, unit, targetHr, none) {
+  if (!isAdmin_(hrRaw)) return { ok: false, msg: '權限不足。' };
+  const people = loadPeople_();
+  const t = people[upper_(targetHr)];
+  if (!t || t.own.indexOf(unit) < 0) return { ok: false, msg: '找不到該同仁負責的這個組別。' };
+  const b = loadReports_(ym_())[unit + '|' + t.hr] || null;
+  const st = b ? b.status : '';
+  if (none) {
+    if (st === '已送出') return { ok: false, msg: t.name + ' 本月已送出報告，無法標記為無業務。' };
+    if (st === '本月無業務') return { ok: true, msg: '已是「本月無業務」。' };
+    writeReport_(ym_(), unit, t.hr, { status: '本月無業務', by: upper_(hrRaw) });
+    return { ok: true, msg: '已代 ' + t.name + ' 將「' + unit + '」標記為本月無業務，不會列入催繳。' };
+  }
+  if (st !== '本月無業務') return { ok: false, msg: '該區塊目前不是「本月無業務」。' };
+  writeReport_(ym_(), unit, t.hr, { status: '草稿', by: upper_(hrRaw) });
+  return { ok: true, msg: '已取消 ' + t.name + '「' + unit + '」的本月無業務標記。' };
+}
+
 /** 收回（已送出 → 草稿） */
 function api_unsend(hrRaw, unit) {
   const hr = upper_(hrRaw);
@@ -1794,6 +1814,7 @@ td.p{color:var(--soft);font-size:13.5px}
     <div class="card">
       <h2>全體業務報告</h2>
       <p class="lead" id="overnote"></p>
+      <p class="saved" id="overmsg"></p>
       <div class="unitbar" id="overbar"></div>
       <div class="ohead"><div class="ot" id="overtitle"></div><div class="os" id="oversub"></div></div>
       <div id="overlist"></div>
@@ -2051,6 +2072,8 @@ function mineOf(u){
 }
 function renderReport(){
   var t=BOOT.tracks||[];
+  var keepTr={};
+  t.forEach(function(x){var e=$("tr"+x.id);if(e)keepTr[x.id]=e.value;});
   $("trackcard").classList.toggle("hide",t.length===0);
   $("tracklist").innerHTML=t.map(function(x){
     var done=(x.status==="已結案");
@@ -2077,6 +2100,10 @@ function renderReport(){
       '<button class="mini" onclick="addTrackLink('+x.id+')">加入</button>'+
       '<button class="mini" onclick="closeTrackLink('+x.id+')">取消</button></div></div>';
   }).join("");
+  t.forEach(function(x){
+    var e=$("tr"+x.id);
+    if(e&&keepTr[x.id]!==undefined&&keepTr[x.id]!==(x.reply||"")){e.value=keepTr[x.id];trackDirty(x.id);}
+  });
 
   $("editcard").classList.toggle("hide",BOOT.mine.length===0);
   if(!BOOT.mine.length){renderCo();return;}
@@ -2191,6 +2218,26 @@ function applyEntry(entry){
   }
   renderReport();
 }
+/* 上傳／新增網址／刪除附件後重畫畫面時，保留尚未儲存的業務項目、內容與協同人員，
+   避免「帶入上月內容」或手動修改後還沒暫存，就因附件異動被伺服器上的舊內容蓋掉 */
+function setCo(list){
+  var ps=(BOOT.people||[]).filter(function(p){return p.hr!==ME.hr&&p.role!=="管理者";});
+  var all=$("cochips").querySelectorAll(".chip");
+  for(var i=0;i<all.length;i++){all[i].classList.toggle("on",!!(ps[i]&&list.indexOf(ps[i].hr)>=0));}
+}
+function applyEntryKeep(entry){
+  if(!entry)return;
+  var unit=curUnit,item=$("item").value,text=$("ta").value,co=currentCo();
+  applyEntry(entry);
+  if(curUnit!==unit||entry.unit!==unit)return;
+  var b=entry.block||{};
+  var saved=(b.status==="本月無業務")?"":(b.text||"");
+  $("item").value=item;$("ta").value=text;setCo(co);
+  if(text.trim()!==saved.trim()||item.trim()!==(b.item||"").trim()){
+    var m=$("savedmsg");m.classList.add("bad");
+    m.textContent="附件已更新；業務內容尚未儲存，請記得按「暫存」或「送出報告」。";
+  }
+}
 function saveBlock(submit){
   var msg=$("savedmsg");
   msg.classList.remove("bad");
@@ -2264,7 +2311,7 @@ function upload1(f){
     fr.onload=function(){
       var b64=fr.result.split(",")[1];
       call("api_upload",ME.hr,curUnit,f.name,f.type||"application/octet-stream",b64)
-        .then(function(r){if(!r.ok){alert(r.msg);}else{applyEntry(r.entry);}res();})["catch"](rej);
+        .then(function(r){if(!r.ok){alert(r.msg);}else{applyEntryKeep(r.entry);}res();})["catch"](rej);
     };
     fr.onerror=function(){rej(new Error("讀取檔案失敗"));};
     fr.readAsDataURL(f);
@@ -2283,11 +2330,14 @@ function addLink(){
   if(!/^https?:\/\//i.test(url)){alert("請輸入以 http:// 或 https:// 開頭的完整網址。");$("linkurl").focus();return;}
   call("api_addLink",ME.hr,curUnit,url,$("linkname").value.trim()).then(function(r){
     if(!r.ok){alert(r.msg);return;}
-    closeLink();applyEntry(r.entry);
+    closeLink();applyEntryKeep(r.entry);
   })["catch"](fail);
 }
 function delFile(i){
-  call("api_deleteFile",ME.hr,curUnit,i).then(function(r){applyEntry(r.entry);})["catch"](fail);
+  call("api_deleteFile",ME.hr,curUnit,i).then(function(r){
+    if(!r.ok){alert(r.msg);return;}
+    applyEntryKeep(r.entry);
+  })["catch"](fail);
 }
 
 /* ---------- 追蹤事項 ---------- */
@@ -2469,10 +2519,22 @@ function histClosed(list){
         '</div>';
     }).join("")+'</div>';
 }
-function loadOver(){
+function loadOver(keep){
   return call("api_overview",ME.hr).then(function(r){
     if(!r.ok){alert(r.msg);return;}
-    OVER=r;oIdx=0;renderOver();
+    var u=(keep&&OVER&&OVER.data&&OVER.data[oIdx])?OVER.data[oIdx].unit:null;
+    OVER=r;oIdx=0;
+    if(u){for(var i=0;i<(r.data||[]).length;i++){if(r.data[i].unit===u){oIdx=i;break;}}}
+    renderOver();
+  })["catch"](fail);
+}
+/* 管理者代同仁標記／取消「本月無業務」 */
+function overNone(unit,hr,none){
+  var m=$("overmsg");
+  m.classList.remove("bad");m.textContent="處理中…";
+  call("api_adminMarkNone",ME.hr,unit,hr,!!none).then(function(r){
+    if(!r.ok){m.classList.add("bad");m.textContent=r.msg;return;}
+    return loadOver(true).then(function(){$("overmsg").textContent=r.msg;});
   })["catch"](fail);
 }
 function renderOver(){
@@ -2484,6 +2546,8 @@ function renderOver(){
   $("overbar").classList.toggle("hide",d.length<2);
   if(!d.length){$("overtitle").textContent="";$("overlist").innerHTML="";return;}
   var u=d[oIdx];
+  var adm=(ME.role==="管理者");
+  $("overmsg").textContent="";
   $("overtitle").textContent=u.unit;
   $("oversub").textContent=u.owners.length?("主責　"+u.owners.map(function(o){return o.name;}).join("、")):"尚未指定主責";
   $("overlist").innerHTML=u.owners.map(function(o){
@@ -2491,7 +2555,9 @@ function renderOver(){
     return '<div class="ro"><div class="rh"><span class="rn">'+
       esc(o.name)+'</span>'+
       '<span class="pill '+(sent?"v":(o.status==="本月無業務"?"g":"n"))+'">'+esc(o.status)+'</span>'+
-      ((sent&&o.co&&o.co.length)?'<span class="cow">協同　'+esc(o.co.join("、"))+'</span>':'')+'</div>'+
+      ((sent&&o.co&&o.co.length)?'<span class="cow">協同　'+esc(o.co.join("、"))+'</span>':'')+
+      (adm&&o.status==="尚未送出"?'<button class="mini" onclick="overNone(\''+esc(u.unit)+'\',\''+esc(o.hr)+'\',true)">代為標記本月無業務</button>':'')+
+      (adm&&o.status==="本月無業務"?'<button class="mini" onclick="overNone(\''+esc(u.unit)+'\',\''+esc(o.hr)+'\',false)">取消無業務標記</button>':'')+'</div>'+
       '<div class="rb">'+(sent?fmtBody(o.text):(o.status==="本月無業務"?"本月無業務。":"本月尚未送出。"))+'</div>'+
       (sent?fileChips(o.files,false):"")+
       (sent?'<div class="rm">最後更新 '+esc(o.at)+'</div>':'')+'</div>';
