@@ -1681,6 +1681,22 @@ td.p{color:var(--soft);font-size:13.5px}
 .proj .nav button{background:rgba(255,255,255,.12);border:0;color:#fff;padding:9px 18px;border-radius:99px;cursor:pointer;font-size:14px}
 .proj .nav .pg{margin-left:auto;opacity:.6}
 .proj .kb{opacity:.45;font-size:13px}
+.proj .nav button.jump{background:#8fd0c4;color:#083f42;font-weight:700}
+.pjump{position:fixed;inset:0;z-index:50;background:rgba(3,30,32,.82);display:flex;align-items:center;justify-content:center;padding:32px}
+.pjump .box{background:var(--pri-d);border:1px solid rgba(143,208,196,.35);border-radius:22px;padding:28px 32px;
+  width:min(1100px,100%);max-height:100%;overflow-y:auto;color:#fff;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.pjump .hd{display:flex;align-items:baseline;gap:14px;margin-bottom:6px}
+.pjump .hd .t{font-family:"Noto Serif TC",serif;font-size:24px;font-weight:700}
+.pjump .hd button{margin-left:auto;background:rgba(255,255,255,.12);border:0;color:#fff;padding:7px 16px;border-radius:99px;cursor:pointer;font-size:14px}
+.pjump .sub{font-size:14px;color:#8fd0c4;margin-bottom:20px}
+.pjump .chips{display:flex;flex-wrap:wrap;gap:10px}
+.pjump .chips button{background:rgba(255,255,255,.08);border:1px solid rgba(143,208,196,.45);color:#fff;
+  padding:10px 20px;border-radius:99px;font-size:17px;cursor:pointer;line-height:1.3}
+.pjump .chips button:hover{background:rgba(143,208,196,.22)}
+.pjump .chips button.seen{opacity:.5}
+.pjump .chips button.seen::before{content:"✓ ";color:#8fd0c4}
+.pjump .chips button.on{background:#8fd0c4;border-color:#8fd0c4;color:#083f42;font-weight:700;opacity:1}
+.pjump .chips button .no{font-size:13px;opacity:.6;margin-right:6px}
 #busy{position:fixed;top:0;left:0;right:0;height:3px;background:var(--sand);transform:scaleX(0);transform-origin:left;transition:transform .3s;z-index:99}
 #busy.on{transform:scaleX(.8)}
 @media(max-width:820px){.stats{grid-template-columns:repeat(2,1fr)}.proj{padding:28px 24px}.proj .unit{font-size:32px}.proj .body{font-size:19px}}
@@ -1862,10 +1878,18 @@ td.p{color:var(--soft);font-size:13.5px}
     <div class="nav">
       <button onclick="pmove(-1)">← 上一組</button>
       <button onclick="pmove(1)">下一組 →</button>
+      <button class="jump" onclick="toggleJump()">全體業務報告</button>
       <button id="orbtn" onclick="toggleOrient()">切換直式</button>
-      <span class="kb">左右鍵切換頁面，V 切換直橫式，Esc 離開</span>
+      <span class="kb">左右鍵切換頁面，M 全體業務報告，V 切換直橫式，Esc 離開</span>
       <span class="pg" id="ppg"></span>
       <button onclick="exitProj()">離開投影</button>
+    </div>
+  </div>
+  <div class="pjump hide" id="pjump" onclick="if(event.target===this)closeJump()">
+    <div class="box">
+      <div class="hd"><div class="t">全體業務報告</div><button onclick="closeJump()">關閉</button></div>
+      <div class="sub">點選要報告的組別即可直接切換；已看過的組別會標示 ✓。</div>
+      <div class="chips" id="pjchips"></div>
     </div>
   </div>
 </div>
@@ -2706,7 +2730,7 @@ function expo(){
 function enterProj(){
   call("api_overview",ME.hr).then(function(r){
     if(!r.ok){alert(r.msg);return;}
-    OVER=r;pIdx=0;
+    OVER=r;pIdx=0;PSEEN={};closeJump();
     $("v-app").classList.add("hide");
     $("v-proj").classList.remove("hide");
     $("projym").textContent=OVER.ym;
@@ -2719,7 +2743,29 @@ function toggleOrient(){
   $("projwrap").classList.toggle("pt9",PORTRAIT);
   $("orbtn").textContent=PORTRAIT?"切換橫式":"切換直式";
 }
-function exitProj(){$("v-proj").classList.add("hide");$("v-app").classList.remove("hide");}
+function exitProj(){closeJump();$("v-proj").classList.add("hide");$("v-app").classList.remove("hide");}
+/* 全體業務報告：不照順序報告時，可直接點選任一組別跳過去 */
+var PSEEN={};
+function pageLabel(i){
+  var tp=trackPages(), lc=leadCount();
+  if(tp&&i===lc)return "上次會議追蹤事項";
+  var u=projUnits()[i<lc?i:i-tp];
+  return u?u.unit:"";
+}
+function openJump(){
+  var n=pageCount(), h="";
+  for(var i=0;i<n;i++){
+    var lab=pageLabel(i);if(!lab)continue;
+    h+='<button class="'+(i===pIdx?"on":(PSEEN[i]?"seen":""))+'" onclick="pjump('+i+')">'+
+      '<span class="no">'+(i+1)+'</span>'+esc(lab)+'</button>';
+  }
+  $("pjchips").innerHTML=h||'<span style="opacity:.6">本月沒有已送出的業務報告</span>';
+  $("pjump").classList.remove("hide");
+}
+function closeJump(){$("pjump").classList.add("hide");}
+function toggleJump(){if($("pjump").classList.contains("hide"))openJump();else closeJump();}
+function jumpOpen(){return !$("pjump").classList.contains("hide");}
+function pjump(i){pIdx=i;closeJump();pdraw();}
 /* 季會月份：OVER.lead 所列單位排在最前面（追蹤事項之前）先報告 */
 function projUnits(){
   if(!OVER||!OVER.data)return [];
@@ -2743,6 +2789,7 @@ function pmove(d){
   pIdx=(pIdx+d+n)%n;pdraw();
 }
 function pdraw(){
+  PSEEN[pIdx]=true;
   var tp=trackPages(), lc=leadCount();
   if(tp&&pIdx===lc){drawTracks();$("ppg").textContent=(pIdx+1)+" / "+pageCount();return;}
   var list=projUnits();
@@ -2812,8 +2859,11 @@ function drawTracks(){
 }
 document.addEventListener("keydown",function(e){
   if($("v-proj").classList.contains("hide"))return;
+  if(e.key==="m"||e.key==="M"){toggleJump();return;}
+  if(jumpOpen()){if(e.key==="Escape")closeJump();return;}
   if(e.key==="ArrowRight")pmove(1);
   if(e.key==="ArrowLeft")pmove(-1);
+  if(e.key==="v"||e.key==="V")toggleOrient();
   if(e.key==="Escape")exitProj();
 });
 </script>
